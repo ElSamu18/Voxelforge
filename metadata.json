@@ -1,0 +1,6 @@
+{
+  "name": "VoxelForge",
+  "description": "Juego sandbox 3D de bloques cúbicos con generación procedural, modos de juego, dimensiones, automatización, combate, IA y multijugador.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
