@@ -18,10 +18,24 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Restaurar debug.keystore desde base64
+      - name: Asegurar debug.keystore
         run: |
-          if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Asegurar app/google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          elif [ ! -f app/google-services.json ]; then
+            printf '%s\n' '{"project_info":{"project_number":"666406079644","project_id":"gen-lang-client-0600145194","storage_bucket":"gen-lang-client-0600145194.firebasestorage.app"},"client":[{"client_info":{"mobilesdk_app_id":"1:666406079644:android:db849b915515834ae9b159","android_client_info":{"package_name":"com.aistudio.voxelforge.mrxqpw"}},"oauth_client":[{"client_id":"666406079644-imfemncp7ah40hg917j0fpqkp185ed2i.apps.googleusercontent.com","client_type":3}],"api_key":[{"current_key":"AIzaSyPlaceholderForCIBuildOnly"}]}],"configuration_version":"1"}' > app/google-services.json
           fi
 
       - name: Dar permisos a Gradle
