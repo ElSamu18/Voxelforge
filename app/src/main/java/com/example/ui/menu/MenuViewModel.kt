@@ -1,20 +1,21 @@
 package com.example.ui.menu
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.firebase.VoxelRepository
+import com.example.data.local.LocalVoxelRepository
 import com.example.data.model.CommunityPack
 import com.example.data.model.DifficultyLevel
 import com.example.data.model.EditionType
 import com.example.data.model.GameMode
-import com.example.data.model.MultiplayerRoom
 import com.example.data.model.PackCategory
-import com.example.data.model.RoomType
 import com.example.data.model.SavedWorld
 import com.example.data.model.TexturePackType
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
-import com.google.firebase.firestore.FirebaseFirestoreException
+import com.example.engine.LanMultiplayerManager
+import com.example.engine.LanRoomInfo
+import com.example.engine.LanWorldSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,9 +28,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class MenuViewModel(
-  private val repository: VoxelRepository,
-  private val currentUserId: String,
-  private val initialDisplayName: String,
+  private val repository: LocalVoxelRepository,
+  val lanManager: LanMultiplayerManager,
 ) : ViewModel() {
 
   private val _actionMessage = MutableStateFlow<String?>(null)
@@ -38,21 +38,22 @@ class MenuViewModel(
   private val _isBusy = MutableStateFlow(false)
   val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+  private val _localIp = MutableStateFlow(lanManager.getLocalIpAddress())
+  val localIp: StateFlow<String> = _localIp.asStateFlow()
+
+  val discoveredLanRooms: StateFlow<List<LanRoomInfo>> = lanManager.discoveredRooms
+
   init {
     viewModelScope.launch {
-      repository.ensureUserProfile(initialDisplayName)
+      repository.ensureInitialData()
     }
   }
 
   private fun <T> Flow<T>.toUiState(fallbackMsg: String): StateFlow<UiState<T>> =
     map<T, UiState<T>> { UiState.Success(it) }
       .catch { error ->
-        val firestoreError = generateSequence(error) { it.cause }
-          .filterIsInstance<FirebaseFirestoreException>()
-          .firstOrNull()
-        if (firestoreError == null && error is CancellationException) throw error
-        val root = firestoreError ?: error
-        emit(UiState.Error(root.message ?: fallbackMsg))
+        if (error is CancellationException) throw error
+        emit(UiState.Error(error.message ?: fallbackMsg))
       }
       .stateIn(
         scope = viewModelScope,
@@ -61,22 +62,29 @@ class MenuViewModel(
       )
 
   val userProfile: StateFlow<UiState<UserProfile?>> =
-    repository.observeUserProfile(currentUserId).toUiState("No se pudo cargar el perfil.")
+    repository.observeUserProfile().toUiState("No se pudo cargar el perfil.")
 
   val worlds: StateFlow<UiState<List<SavedWorld>>> =
-    repository.observeWorlds(currentUserId).toUiState("No se pudieron cargar los mundos.")
-
-  val publicRooms: StateFlow<UiState<List<MultiplayerRoom>>> =
-    repository.observePublicRooms(currentUserId).toUiState("No se pudieron cargar los servidores.")
-
-  val joinedRooms: StateFlow<UiState<List<MultiplayerRoom>>> =
-    repository.observeJoinedRooms(currentUserId).toUiState("No se pudieron cargar tus salas.")
+    repository.observeWorlds().toUiState("No se pudieron cargar los mundos.")
 
   val communityPacks: StateFlow<UiState<List<CommunityPack>>> =
-    repository.observeCommunityPacks(currentUserId).toUiState("No se pudo cargar la comunidad.")
+    repository.observeCommunityPacks().toUiState("No se pudieron cargar las plantillas.")
 
   fun clearMessage() {
     _actionMessage.value = null
+  }
+
+  fun refreshLocalIp() {
+    _localIp.value = lanManager.getLocalIpAddress()
+  }
+
+  fun startLanDiscovery(context: Context) {
+    refreshLocalIp()
+    lanManager.startDiscovery(context)
+  }
+
+  fun stopLanDiscovery() {
+    lanManager.stopDiscovery()
   }
 
   fun createWorld(
@@ -92,7 +100,7 @@ class MenuViewModel(
       val seed = seedInput.trim().toLongOrNull() ?: (System.currentTimeMillis() % 999999L + 1000L)
       repository.createWorld(name, seed, gameMode, difficulty, initialDelta)
         .onSuccess { world ->
-          _actionMessage.value = "Mundo \"${world.name}\" creado."
+          _actionMessage.value = "Mundo \"${world.name}\" guardado en el dispositivo."
           onCreated(world)
         }
         .onFailure { e ->
@@ -105,52 +113,38 @@ class MenuViewModel(
   fun deleteWorld(worldId: String) {
     viewModelScope.launch {
       repository.deleteWorld(worldId)
-        .onSuccess { _actionMessage.value = "Mundo eliminado." }
+        .onSuccess { _actionMessage.value = "Mundo eliminado del dispositivo." }
         .onFailure { e -> _actionMessage.value = e.localizedMessage ?: "Error al eliminar." }
     }
   }
 
-  fun createMultiplayerRoom(
-    roomName: String,
-    hostName: String,
-    roomType: RoomType,
-    gameMode: GameMode,
-    seedInput: String,
-    onJoined: (MultiplayerRoom) -> Unit,
+  fun connectToLanHost(
+    hostIp: String,
+    port: Int,
+    playerName: String,
+    onConnected: (LanWorldSnapshot) -> Unit,
   ) {
-    viewModelScope.launch {
-      _isBusy.value = true
-      val seed = seedInput.trim().toLongOrNull() ?: (System.currentTimeMillis() % 899999L + 10000L)
-      val isPublic = roomType == RoomType.PUBLIC_SERVER
-      repository.createRoom(roomName, hostName, roomType, gameMode, seed, isPublic)
-        .onSuccess { room ->
-          _actionMessage.value = "Sala \"${room.roomName}\" activa (Código: ${room.inviteCode})."
-          onJoined(room)
-        }
-        .onFailure { e -> _actionMessage.value = e.localizedMessage ?: "Error al crear la sala." }
-      _isBusy.value = false
+    if (hostIp.isBlank()) {
+      _actionMessage.value = "Escribe la IP del dispositivo anfitrión."
+      return
     }
+    _isBusy.value = true
+    lanManager.connectToHost(
+      hostIp = hostIp.trim(),
+      port = port,
+      playerName = playerName,
+      onConnected = { snapshot ->
+        _isBusy.value = false
+        onConnected(snapshot)
+      },
+      onError = { msg ->
+        _isBusy.value = false
+        _actionMessage.value = msg
+      },
+    )
   }
 
-  fun joinMultiplayerRoom(room: MultiplayerRoom, onJoined: (MultiplayerRoom) -> Unit) {
-    viewModelScope.launch {
-      _isBusy.value = true
-      repository.joinRoom(room)
-        .onSuccess { joined -> onJoined(joined) }
-        .onFailure { e -> _actionMessage.value = e.localizedMessage ?: "No se pudo unir a la sala." }
-      _isBusy.value = false
-    }
-  }
-
-  fun deleteRoom(roomId: String) {
-    viewModelScope.launch {
-      repository.deleteRoom(roomId)
-        .onSuccess { _actionMessage.value = "Sala cerrada." }
-        .onFailure { e -> _actionMessage.value = e.localizedMessage ?: "No se pudo cerrar la sala." }
-    }
-  }
-
-  fun publishCommunityPack(
+  fun saveLocalBlueprint(
     authorName: String,
     title: String,
     category: PackCategory,
@@ -160,14 +154,14 @@ class MenuViewModel(
   ) {
     viewModelScope.launch {
       _isBusy.value = true
-      repository.publishCommunityPack(authorName, title, category, description, seed, blueprintDelta)
-        .onSuccess { _actionMessage.value = "Publicado en la tienda comunitaria." }
-        .onFailure { e -> _actionMessage.value = e.localizedMessage ?: "Error al publicar." }
+      repository.saveLocalBlueprint(authorName, title, category, description, seed, blueprintDelta)
+        .onSuccess { _actionMessage.value = "Plantilla guardada en tu taller local." }
+        .onFailure { e -> _actionMessage.value = e.localizedMessage ?: "Error al guardar." }
       _isBusy.value = false
     }
   }
 
-  fun downloadCommunityPack(
+  fun installCommunityPack(
     pack: CommunityPack,
     onLaunchMap: (SavedWorld) -> Unit,
   ) {
@@ -182,24 +176,25 @@ class MenuViewModel(
         difficulty = DifficultyLevel.NORMAL,
         initialDelta = pack.blueprintDelta,
       ).onSuccess { world ->
-        _actionMessage.value = "Contenido \"${pack.title}\" instalado."
+        _actionMessage.value = "Plantilla \"${pack.title}\" instalada."
         onLaunchMap(world)
       }.onFailure { e ->
-        _actionMessage.value = e.localizedMessage ?: "Error al instalar contenido."
+        _actionMessage.value = e.localizedMessage ?: "Error al instalar plantilla."
       }
       _isBusy.value = false
     }
   }
 
   fun updateEngineSettings(
+    displayName: String,
     edition: EditionType,
     renderDistance: Int,
     parallelThreads: Int,
     texturePack: TexturePackType,
   ) {
     viewModelScope.launch {
-      repository.updateEngineSettings(edition, renderDistance, parallelThreads, texturePack)
-        .onSuccess { _actionMessage.value = "Configuración del motor actualizada." }
+      repository.updateEngineSettings(displayName, edition, renderDistance, parallelThreads, texturePack)
+        .onSuccess { _actionMessage.value = "Perfil y motor guardados." }
         .onFailure { e -> _actionMessage.value = e.localizedMessage ?: "No se pudo guardar." }
     }
   }

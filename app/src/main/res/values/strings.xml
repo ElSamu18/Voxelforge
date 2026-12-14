@@ -1,16 +1,15 @@
 <resources>
     <string name="app_name">VoxelForge</string>
     <string name="tagline">Explora · Sobrevive · Construye · Automatiza</string>
-    <string name="sign_in_google">Continuar con Google</string>
-    <string name="signing_in">Iniciando sesión…</string>
-    <string name="sign_out">Cerrar sesión</string>
     <string name="tab_worlds">Mundos</string>
-    <string name="tab_multiplayer">Multijugador</string>
-    <string name="tab_community">Comunidad</string>
+    <string name="tab_multiplayer">Red LAN</string>
+    <string name="tab_community">Taller</string>
     <string name="tab_engine">Motor</string>
     <string name="create_world">Nuevo Mundo</string>
     <string name="play_world">Jugar</string>
     <string name="spectate_world">Observar</string>
     <string name="hardcore_locked_label">Mundo Extremo Bloqueado</string>
     <string name="save_and_exit">Guardar y Salir</string>
+    <string name="lan_host_start">Abrir Partida LAN</string>
+    <string name="lan_connect_ip">Conectar por IP</string>
 </resources>

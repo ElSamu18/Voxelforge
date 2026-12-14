@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.GameMode
 import com.example.engine.BlockType
+import com.example.engine.LanRole
 import com.example.engine.VoxelGLSurfaceView
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -139,6 +140,18 @@ fun GameScreen(
                 Text("🍖 ${hud.hunger}/20", style = MaterialTheme.typography.labelLarge, color = Color(0xFFFBBF24))
                 Text("🛡 ${hud.armor}", style = MaterialTheme.typography.labelLarge, color = Color(0xFF38BDF8))
                 Text("★ XP ${hud.xpLevel}", style = MaterialTheme.typography.labelLarge, color = Color(0xFF34D399))
+              }
+              if (hud.lanRole != LanRole.NONE) {
+                val lanText = if (hud.lanRole == LanRole.HOST) {
+                  "LAN Anfitrión ${hud.lanAddressLabel ?: ""} · ${hud.lanPlayersCount} jug."
+                } else {
+                  "LAN Conectado · ${hud.lanPlayersCount} jug."
+                }
+                Text(
+                  text = lanText,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = Color(0xFF38BDF8),
+                )
               }
             }
           }

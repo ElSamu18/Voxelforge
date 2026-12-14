@@ -1,13 +1,10 @@
 package com.example.data.model
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
+import androidx.room.Entity
+import androidx.room.PrimaryKey
 
 enum class EditionType(val label: String, val subtitle: String) {
-  MOBILE_BEDROCK("Edición Multiplataforma", "Optimizada para móviles, consolas y juego cruzado"),
+  MOBILE_BEDROCK("Edición Multiplataforma", "Optimizada para móviles, consolas y red LAN"),
   PC_JAVA("Edición PC & Modding", "Paridad técnica con circuitos avanzados y soporte de mods"),
 }
 
@@ -45,12 +42,6 @@ enum class WeatherType(val label: String) {
   STORM("Tormenta"),
 }
 
-enum class RoomType(val label: String) {
-  PUBLIC_SERVER("Servidor Público"),
-  PRIVATE_REALM("Reino Privado"),
-  LOCAL_LAN("Red Local (LAN)"),
-}
-
 enum class PackCategory(val label: String) {
   TEXTURE_PACK("Texturas"),
   CUSTOM_MAP("Mapa"),
@@ -64,11 +55,9 @@ sealed interface UiState<out T> {
   data class Error(val message: String) : UiState<Nothing>
 }
 
-@Keep
-@IgnoreExtraProperties
+@Entity(tableName = "player_profile")
 data class UserProfile(
-  @DocumentId val id: String = "",
-  val userId: String = "",
+  @PrimaryKey val id: Int = 1,
   val displayName: String = "Constructor",
   val edition: String = EditionType.MOBILE_BEDROCK.name,
   val renderDistance: Long = 4L,
@@ -76,8 +65,7 @@ data class UserProfile(
   val activeTexturePack: String = TexturePackType.CLASSIC.name,
   val totalBlocksPlaced: Long = 0L,
   val totalMobsDefeated: Long = 0L,
-  @ServerTimestamp val createdAt: Timestamp? = null,
-  @ServerTimestamp val updatedAt: Timestamp? = null,
+  val updatedAt: Long = System.currentTimeMillis(),
 ) {
   fun editionEnum(): EditionType =
     enumValues<EditionType>().firstOrNull { it.name == edition } ?: EditionType.MOBILE_BEDROCK
@@ -86,11 +74,9 @@ data class UserProfile(
     enumValues<TexturePackType>().firstOrNull { it.name == activeTexturePack } ?: TexturePackType.CLASSIC
 }
 
-@Keep
-@IgnoreExtraProperties
+@Entity(tableName = "saved_worlds")
 data class SavedWorld(
-  @DocumentId val id: String = "",
-  val userId: String = "",
+  @PrimaryKey val id: String,
   val name: String = "Nuevo Mundo",
   val seed: Long = 424242L,
   val gameMode: String = GameMode.SURVIVAL.name,
@@ -107,8 +93,8 @@ data class SavedWorld(
   val xpLevel: Long = 0L,
   val inventoryData: String = "",
   val modifiedBlocksData: String = "",
-  @ServerTimestamp val createdAt: Timestamp? = null,
-  @ServerTimestamp val updatedAt: Timestamp? = null,
+  val createdAt: Long = System.currentTimeMillis(),
+  val updatedAt: Long = System.currentTimeMillis(),
 ) {
   fun gameModeEnum(): GameMode =
     enumValues<GameMode>().firstOrNull { it.name == gameMode } ?: GameMode.SURVIVAL
@@ -123,50 +109,17 @@ data class SavedWorld(
     enumValues<WeatherType>().firstOrNull { it.name == weather } ?: WeatherType.CLEAR
 }
 
-@Keep
-@IgnoreExtraProperties
-data class MultiplayerRoom(
-  @DocumentId val id: String = "",
-  val hostId: String = "",
-  val hostName: String = "Anfitrión",
-  val roomName: String = "Sala Voxel",
-  val roomType: String = RoomType.PUBLIC_SERVER.name,
-  val inviteCode: String = "VOX123",
-  val seed: Long = 1001L,
-  val gameMode: String = GameMode.SURVIVAL.name,
-  val dimension: String = DimensionType.OVERWORLD.name,
-  val publicRoom: Boolean = true,
-  val maxPlayers: Long = 8L,
-  val memberUids: List<String> = emptyList(),
-  val worldDeltaData: String = "",
-  @ServerTimestamp val createdAt: Timestamp? = null,
-  @ServerTimestamp val updatedAt: Timestamp? = null,
-) {
-  fun roomTypeEnum(): RoomType =
-    enumValues<RoomType>().firstOrNull { it.name == roomType } ?: RoomType.PUBLIC_SERVER
-
-  fun gameModeEnum(): GameMode =
-    enumValues<GameMode>().firstOrNull { it.name == gameMode } ?: GameMode.SURVIVAL
-
-  fun dimensionEnum(): DimensionType =
-    enumValues<DimensionType>().firstOrNull { it.name == dimension } ?: DimensionType.OVERWORLD
-}
-
-@Keep
-@IgnoreExtraProperties
+@Entity(tableName = "local_packs")
 data class CommunityPack(
-  @DocumentId val id: String = "",
-  val authorId: String = "",
-  val authorName: String = "Creador",
-  val title: String = "Pack Comunitario",
+  @PrimaryKey val id: String,
+  val authorName: String = "VoxelForge",
+  val title: String = "Plantilla Local",
   val category: String = PackCategory.CUSTOM_MAP.name,
   val description: String = "",
   val seed: Long = 7777L,
   val blueprintDelta: String = "",
   val downloads: Long = 0L,
-  val published: Boolean = true,
-  @ServerTimestamp val createdAt: Timestamp? = null,
-  @ServerTimestamp val updatedAt: Timestamp? = null,
+  val createdAt: Long = System.currentTimeMillis(),
 ) {
   fun categoryEnum(): PackCategory =
     enumValues<PackCategory>().firstOrNull { it.name == category } ?: PackCategory.CUSTOM_MAP

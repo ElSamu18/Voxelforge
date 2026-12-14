@@ -81,6 +81,7 @@ class VoxelRenderer(
   @Volatile var renderDistance = 3
   @Volatile var targetBlock: BlockPos? = null
   @Volatile var showCircuitOverlay = false
+  @Volatile var remotePlayers: List<RemoteLanPlayer> = emptyList()
 
   @Volatile private var pendingTexturePack: TexturePackType? = TexturePackType.CLASSIC
   private var currentTexturePack = TexturePackType.CLASSIC
@@ -253,6 +254,12 @@ class VoxelRenderer(
     val snapshotArrows = synchronized(entitySystem) { entitySystem.arrows.toList() }
     for (a in snapshotArrows) {
       drawScaledBox(a.x, a.y, a.z, 0.16f, 0.16f, 0.45f, 0.98f, 0.85f, 0.32f, 1f)
+    }
+
+    // Remote LAN players
+    for (rp in remotePlayers) {
+      drawScaledBox(rp.x, rp.y + 0.55f, rp.z, 0.58f, 0.95f, 0.48f, 0.15f, 0.78f, 0.92f, 1f)
+      drawScaledBox(rp.x, rp.y + 1.32f, rp.z, 0.48f, 0.48f, 0.48f, 0.96f, 0.80f, 0.62f, 1f)
     }
 
     // Circuit inspector visual beacons on active circuit blocks

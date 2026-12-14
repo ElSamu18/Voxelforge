@@ -2,12 +2,11 @@ package com.example.ui.game
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.firebase.VoxelRepository
+import com.example.data.local.LocalVoxelRepository
 import com.example.data.model.DifficultyLevel
 import com.example.data.model.DimensionType
 import com.example.data.model.EditionType
 import com.example.data.model.GameMode
-import com.example.data.model.MultiplayerRoom
 import com.example.data.model.SavedWorld
 import com.example.data.model.TexturePackType
 import com.example.data.model.WeatherType
@@ -19,6 +18,9 @@ import com.example.engine.CraftingSystem
 import com.example.engine.EnchantmentOption
 import com.example.engine.EntitySystem
 import com.example.engine.ItemCategory
+import com.example.engine.LanMultiplayerManager
+import com.example.engine.LanRole
+import com.example.engine.LanWorldSnapshot
 import com.example.engine.MobKind
 import com.example.engine.ToolKind
 import com.example.engine.TradeOffer
@@ -88,34 +90,41 @@ data class GameHudState(
   val statusBanner: String? = null,
   val playerCoords: String = "8, 22, 8",
   val isSaving: Boolean = false,
-  val isMultiplayer: Boolean = false,
-  val roomCode: String? = null,
+  val lanRole: LanRole = LanRole.NONE,
+  val lanAddressLabel: String? = null,
+  val lanPlayersCount: Int = 1,
   val edition: EditionType = EditionType.MOBILE_BEDROCK,
   val renderDistance: Int = 4,
   val texturePack: TexturePackType = TexturePackType.CLASSIC,
 )
 
 class GameViewModel(
-  private val repository: VoxelRepository,
-  private val currentUserId: String,
+  private val repository: LocalVoxelRepository,
+  private val lanManager: LanMultiplayerManager,
   private val initialWorld: SavedWorld,
-  private val multiplayerRoom: MultiplayerRoom?,
+  private val lanRole: LanRole,
+  private val lanSnapshot: LanWorldSnapshot?,
+  private val playerName: String,
   initialEdition: EditionType,
   initialRenderDistance: Int,
   initialTexturePack: TexturePackType,
 ) : ViewModel() {
 
   val world = VoxelWorld(
-    seed = multiplayerRoom?.seed ?: initialWorld.seed,
-    dimension = (multiplayerRoom?.dimensionEnum() ?: initialWorld.dimensionEnum()),
+    seed = lanSnapshot?.seed ?: initialWorld.seed,
+    dimension = lanSnapshot?.dimension ?: initialWorld.dimensionEnum(),
   )
   val entitySystem = EntitySystem()
   val renderer = VoxelRenderer(world, entitySystem)
 
   private val _hud = MutableStateFlow(
     GameHudState(
-      worldName = multiplayerRoom?.roomName ?: initialWorld.name,
-      gameMode = if (initialWorld.hardcoreLocked) GameMode.SPECTATOR else (multiplayerRoom?.gameModeEnum() ?: initialWorld.gameModeEnum()),
+      worldName = lanSnapshot?.roomName ?: initialWorld.name,
+      gameMode = if (initialWorld.hardcoreLocked && lanRole == LanRole.NONE) {
+        GameMode.SPECTATOR
+      } else {
+        lanSnapshot?.gameMode ?: initialWorld.gameModeEnum()
+      },
       difficulty = initialWorld.difficultyEnum(),
       dimension = world.dimension,
       weather = initialWorld.weatherEnum(),
@@ -124,9 +133,12 @@ class GameViewModel(
       hunger = initialWorld.hunger.toInt().coerceIn(0, 20),
       xpLevel = initialWorld.xpLevel.toInt(),
       hardcoreLocked = initialWorld.hardcoreLocked,
-      flying = initialWorld.gameModeEnum() == GameMode.CREATIVE || initialWorld.gameModeEnum() == GameMode.SPECTATOR || initialWorld.hardcoreLocked,
-      isMultiplayer = multiplayerRoom != null,
-      roomCode = multiplayerRoom?.inviteCode,
+      flying = initialWorld.gameModeEnum() == GameMode.CREATIVE ||
+        initialWorld.gameModeEnum() == GameMode.SPECTATOR ||
+        initialWorld.hardcoreLocked ||
+        lanSnapshot?.gameMode == GameMode.CREATIVE,
+      lanRole = lanRole,
+      lanAddressLabel = lanSnapshot?.let { "${it.hostIp}:${it.tcpPort}" },
       edition = initialEdition,
       renderDistance = initialRenderDistance.coerceIn(2, 6),
       texturePack = initialTexturePack,
@@ -167,9 +179,8 @@ class GameViewModel(
       }
     }
 
-    val deltaToLoad = multiplayerRoom?.worldDeltaData ?: initialWorld.modifiedBlocksData
+    val deltaToLoad = lanSnapshot?.deltaData ?: initialWorld.modifiedBlocksData
     world.applyModifiedBlocks(deltaToLoad)
-    lastSyncedDelta = deltaToLoad
 
     if (py <= 1f || initialWorld.modifiedBlocksData.isEmpty()) {
       py = world.surfaceYAt(floor(px).toInt(), floor(pz).toInt()).toFloat() + 0.5f
@@ -180,8 +191,8 @@ class GameViewModel(
     syncRendererCamera()
 
     startSimulationLoop()
-    if (multiplayerRoom != null) {
-      observeMultiplayerSync(multiplayerRoom.id)
+    if (lanRole != LanRole.NONE) {
+      setupLanSession()
     }
   }
 
@@ -249,16 +260,43 @@ class GameViewModel(
     return sb.toString()
   }
 
-  private fun observeMultiplayerSync(roomId: String) {
-    viewModelScope.launch {
-      repository.observeRoom(roomId, currentUserId)
-        .catch { /* Handled cleanly */ }
-        .collect { room ->
-          if (room != null && room.worldDeltaData != lastSyncedDelta) {
-            lastSyncedDelta = room.worldDeltaData
-            world.applyModifiedBlocks(room.worldDeltaData)
-          }
+  private fun setupLanSession() {
+    lanManager.setWorldCallbacks(
+      deltaProvider = { world.encodeModifiedBlocks() },
+      onRemoteBlock = { wx, wy, wz, id, meta ->
+        world.setBlock(wx, wy, wz, BlockType.fromId(id), meta, recordDelta = true)
+      },
+      onRemoteDimension = { dim ->
+        viewModelScope.launch {
+          travelToDimensionInternal(dim, broadcast = false)
         }
+      },
+    )
+    if (lanRole == LanRole.HOST) {
+      lanManager.startHost(
+        roomName = initialWorld.name,
+        hostName = playerName,
+        seed = world.seed,
+        gameMode = _hud.value.gameMode,
+        dimension = world.dimension,
+      )
+    }
+    viewModelScope.launch {
+      lanManager.remotePlayers.collect { peers ->
+        renderer.remotePlayers = peers
+      }
+    }
+    viewModelScope.launch {
+      lanManager.connectedCount.collect { count ->
+        _hud.update { it.copy(lanPlayersCount = count) }
+      }
+    }
+    viewModelScope.launch {
+      lanManager.activeHostAddress.collect { addr ->
+        if (addr != null) {
+          _hud.update { it.copy(lanAddressLabel = addr) }
+        }
+      }
     }
   }
 
@@ -274,8 +312,8 @@ class GameViewModel(
           stepTimeAndWeather(dt, tickCounter)
           stepEntities(dt, state)
           updateTargeting()
-          if (tickCounter % 150L == 0L && multiplayerRoom != null) {
-            syncMultiplayerDelta()
+          if (lanRole != LanRole.NONE && tickCounter % 3L == 0L) {
+            lanManager.sendPlayerPosition(px, py, pz, yaw)
           }
         }
         tickCounter++
@@ -663,7 +701,7 @@ class GameViewModel(
     }
 
     val broken = hit.block
-    world.setBlock(hit.pos.x, hit.pos.y, hit.pos.z, BlockType.AIR)
+    setAndBroadcastBlock(hit.pos.x, hit.pos.y, hit.pos.z, BlockType.AIR)
     if (state.gameMode != GameMode.CREATIVE) {
       val dropId = if (broken.dropId >= 0) broken.dropId else broken.id
       addItemToInventory(BlockType.fromId(dropId), 1)
@@ -745,12 +783,18 @@ class GameViewModel(
       BlockType.LEVER -> {
         val nextMeta = if ((world.getMeta(hit.pos.x, hit.pos.y, hit.pos.z) and 1) == 0) 1 else 0
         world.setMeta(hit.pos.x, hit.pos.y, hit.pos.z, nextMeta)
+        if (lanRole != LanRole.NONE) {
+          lanManager.sendBlockChange(hit.pos.x, hit.pos.y, hit.pos.z, BlockType.LEVER.id, nextMeta)
+        }
         triggerCircuits(hit.pos)
         showBanner(if (nextMeta == 1) "Palanca activada (Energía ON)" else "Palanca desactivada")
         return
       }
       BlockType.TNT -> {
         world.explodeAt(hit.pos, 2)
+        if (lanRole != LanRole.NONE) {
+          lanManager.sendBlockChange(hit.pos.x, hit.pos.y, hit.pos.z, BlockType.AIR.id, 0)
+        }
         showBanner("¡TNT detonado!")
         return
       }
@@ -791,13 +835,20 @@ class GameViewModel(
       return
     }
 
-    world.setBlock(hit.adjacent.x, hit.adjacent.y, hit.adjacent.z, held.item)
+    setAndBroadcastBlock(hit.adjacent.x, hit.adjacent.y, hit.adjacent.z, held.item)
     blocksPlacedSession++
     if (state.gameMode != GameMode.CREATIVE) {
       consumeItem(held.item, 1)
     }
     if (held.item.isCircuit || hasAdjacentCircuit(hit.adjacent)) {
       triggerCircuits(hit.adjacent)
+    }
+  }
+
+  private fun setAndBroadcastBlock(wx: Int, wy: Int, wz: Int, type: BlockType, metaVal: Int = 0) {
+    world.setBlock(wx, wy, wz, type, metaVal)
+    if (lanRole != LanRole.NONE) {
+      lanManager.sendBlockChange(wx, wy, wz, type.id, metaVal)
     }
   }
 
@@ -827,6 +878,10 @@ class GameViewModel(
   }
 
   fun travelToDimension(target: DimensionType) {
+    travelToDimensionInternal(target, broadcast = true)
+  }
+
+  private fun travelToDimensionInternal(target: DimensionType, broadcast: Boolean) {
     if (world.dimension == target) return
     world.switchDimension(target)
     renderer.clearAllMeshes()
@@ -839,6 +894,9 @@ class GameViewModel(
     entitySystem.clearAndSeedDimension(world, target)
     syncRendererCamera()
     _hud.update { it.copy(dimension = target, activePanel = ActivePanel.NONE) }
+    if (broadcast && lanRole == LanRole.HOST) {
+      lanManager.sendDimensionChange(target)
+    }
     showBanner("Viajaste a: ${target.label}")
   }
 
@@ -1116,27 +1174,25 @@ class GameViewModel(
     _hud.update { it.copy(statusBanner = null) }
   }
 
-  private fun syncMultiplayerDelta() {
-    val room = multiplayerRoom ?: return
-    val encoded = world.encodeModifiedBlocks()
-    if (encoded == lastSyncedDelta) return
-    lastSyncedDelta = encoded
-    viewModelScope.launch {
-      repository.syncRoomBlocks(room.id, world.dimension, encoded)
-    }
+  fun saveAndExit(onDone: () -> Unit) {
+    saveProgressInternal(forceHardcoreLock = _hud.value.hardcoreLocked, onDone = {
+      lanManager.stopSession()
+      onDone()
+    })
   }
 
-  fun saveAndExit(onDone: () -> Unit) {
-    saveProgressInternal(forceHardcoreLock = _hud.value.hardcoreLocked, onDone = onDone)
+  override fun onCleared() {
+    super.onCleared()
+    if (lanRole != LanRole.NONE) {
+      lanManager.stopSession()
+    }
   }
 
   private fun saveProgressInternal(forceHardcoreLock: Boolean, onDone: (() -> Unit)? = null) {
     viewModelScope.launch {
       _hud.update { it.copy(isSaving = true) }
       val delta = world.encodeModifiedBlocks()
-      if (multiplayerRoom != null) {
-        repository.syncRoomBlocks(multiplayerRoom.id, world.dimension, delta)
-      } else {
+      if (lanRole != LanRole.CLIENT) {
         val state = _hud.value
         val updated = initialWorld.copy(
           gameMode = state.gameMode.name,
